@@ -2568,11 +2568,18 @@
     var x = d(t);
     return '<time class="q-time" datetime="' + esc(String(t)) + '">' + (sameDay(x, new Date()) ? '' : '<span class="q-day">' + (x.getMonth() + 1) + '/' + x.getDate() + '</span>') + hm(x) + '</time>';
   }
-  /* 한 줄 = [체크] [시간] [내용] — 진료순서표(구글시트)와 같은 모양. 보낸 사람·병원 구분은 목록에 표시하지 않음 */
+  /* v49u: 시간 밑에 "작성자 작성" — 채팅 글을 쓴 사람(sender_id), 채팅이 아니라 순서표에 직접 적은 항목은 적은 사람(created_by). 모르면 표시 안 함 */
+  function qAuthorHtml(it) {
+    var p = S.profiles[it.sender_id] || S.profiles[it.created_by];
+    if (!p || !p.name) return '';
+    var t = esc(p.name + ' 작성');
+    return '<span class="q-by" title="' + t + '">' + t + '</span>';
+  }
+  /* 한 줄 = [체크] [시간·작성자] [내용] — 진료순서표(구글시트)와 같은 모양. 병원 구분은 목록에 표시하지 않음 */
   function qRowHtml(it) {
     return '<li class="q-item" data-qid="' + it.id + '">' +
       '<button class="q-chk" role="checkbox" aria-checked="false" aria-label="진료 완료 체크" title="진료가 끝나면 체크하세요 (목록에서 사라집니다)" data-qdone="' + it.id + '">' + svg('check') + '</button>' +
-      qTimeHtml(it.created_at) +
+      '<div class="q-when">' + qTimeHtml(it.created_at) + qAuthorHtml(it) + '</div>' +
       '<div class="q-main"><div class="q-txt">' + linkify(it.body) + '</div>' + qEditedHtml(it) + '</div>' +
       '<button class="icon-btn q-more" data-qmore="' + it.id + '" aria-label="더보기" title="더보기">' + svg('more') + '</button></li>';
   }
