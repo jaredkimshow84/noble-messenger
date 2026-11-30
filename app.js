@@ -421,7 +421,19 @@
     });
   }
   var roomsTimer = null;
-  function refreshRooms() { clearTimeout(roomsTimer); roomsTimer = setTimeout(function () { loadRooms().then(function () { if (S.route.tab === 'chats') renderRoomList(); }); }, 250); }
+  /* v49t: 창이 숨겨져 있으면(트레이·최소화) 새 글마다 방 목록을 서버에서 다시 받지 않음 — 안 읽은 수는 화면에서 바로 늘리고,
+     창이 다시 보일 때 한 번에 새로 받음(아래 visibilitychange). 서버 요청·전송량(Egress)·로그를 줄이기 위함 */
+  function refreshRooms() {
+    clearTimeout(roomsTimer);
+    if (document.visibilityState !== 'visible') return;
+    roomsTimer = setTimeout(function () { loadRooms().then(function () { if (S.route.tab === 'chats') renderRoomList(); }); }, 250);
+  }
+  function bumpUnread(m) {   // 숨겨진 창: 새 글이 온 방의 안 읽은 수를 화면에서만 1 늘림 (실제 값은 창이 보일 때 서버에서 다시 받음)
+    if (document.visibilityState === 'visible' || !m || m.sender_id === S.me.id) return;
+    var r = S.rooms.find(function (x) { return x.id === m.room_id; }); if (!r) return;
+    r.unread = (r.unread || 0) + 1; r.last_body = m.body || r.last_body; r.last_message_at = m.created_at || r.last_message_at;
+    setBadges();
+  }
 
   /* 단체방 사진 색: 방 고유 번호를 섞어(해시) 12색 중 하나를 기본으로 고르고, 내 방들 사이에서 이미 쓰인 색이면 다음 빈 색으로 (12개까지는 겹치지 않음).
      방 번호 순서대로 정하므로 목록 순서·검색·이름 바꾸기와 상관없이 같은 방은 같은 색 */
@@ -829,7 +841,7 @@
   }
 
   /* ---- 대화방 ---- */
-  function leaveRoom() { if (reactPopEl) hideReactPop(); S.room = null; S.messages = []; S.members = {}; S.replyTo = null; S.reacts = {}; S.pollSel = {}; }
+  function leaveRoom() { if (reactPopEl) hideReactPop(); S.room = null; syncRoomChannel(); S.messages = []; S.members = {}; S.replyTo = null; S.reacts = {}; S.pollSel = {}; }
   function openSelf() {
     sb.rpc('start_self').then(function (r) { if (r.error) { toast(esc(errMsg(r.error))); return; } loadRooms().then(function () { location.hash = '#room/' + r.data; }); });
   }
@@ -975,7 +987,7 @@
         .then(function () { return loadRooms(); })
         .then(function () { if (S.route.id === id) { S.room = null; openRoom(id); } if (!S.solo) refreshRooms(); });
     }
-    S.room = { id: id, info: info }; S.messages = []; S.members = {}; S.hasOlder = false; S.seenId = 0;   // seenId: 맨 아래를 마지막으로 본 시점의 마지막 글 번호 (앞 방의 값이 따라오지 않게 0으로)
+    S.room = { id: id, info: info }; S.messages = []; S.members = {}; S.hasOlder = false; S.seenId = 0; syncRoomChannel();   // seenId: 맨 아래를 마지막으로 본 시점의 마지막 글 번호 (앞 방의 값이 따라오지 않게 0으로)
     S.replyTo = null;   // 다른 방에서 눌러 둔 "답장"이 이 방 전송에 따라오지 않게 (예전에는 방을 바로 옮기면 남아 있었음)
     $('#main').style.justifyContent = '';
     var title = roomTitle(info);
@@ -3039,7 +3051,7 @@
     }; });
     try { if (window.name === 'noble-mini' && window.resizeTo) {} } catch (e) {}
     $('#logout').onclick = function () {
-      unsubscribePush().then(function () { return sb.auth.signOut(); }).then(function () { draftClearMine(); S.me = null; ['channel', 'nChannel', 'rChannel'].forEach(function (k) { if (S[k]) { sb.removeChannel(S[k]); S[k] = null; } }); rsvLeave(); S.rsv = null; location.hash = ''; renderLogin(); });
+      unsubscribePush().then(function () { return sb.auth.signOut(); }).then(function () { draftClearMine(); S.me = null; ['channel', 'nChannel', 'rChannel', 'roomCh'].forEach(function (k) { if (S[k]) { sb.removeChannel(S[k]); S[k] = null; } }); rsvLeave(); S.rsv = null; location.hash = ''; renderLogin(); });
     };
   }
   function squareJpeg(file) {
@@ -5629,10 +5641,43 @@
   }
 
   /* ================= 실시간 ================= */
-  function subscribeRealtime() {
-    if (S.channel) sb.removeChannel(S.channel);
-    S.channel = sb.channel('noble-' + S.me.id)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, function (p) {
+  /* v49t: 실시간 사용량 줄이기 (Supabase 무료 한도 초과 대응)
+     · 열려 있는 대화방에만 필요한 변화(읽음 기록·글 수정·공감 추가)는 그 방 하나만 듣는 채널로 받음 — 예전에는 모든 직원 창이 모든 방의 읽음 기록을 받았음
+     · 새 창(팝업)은 그 창에 필요한 것만 들음: 대화방 창 = 그 방 / 순서표 창 = 순서표 / 예약 창 = 예약
+     · 지우기(DELETE)는 서버에서 걸러지지 않으므로 메인 창에서만 예전처럼 들음 */
+  var POPUP_ROOM_ID = (function () { var m = /^#room\/([^/]+)\/solo/.exec(location.hash); return m ? decodeURIComponent(m[1]) : null; })();
+  function syncRoomChannel() {
+    var want = S.room && S.me ? String(S.room.id) : null;
+    if (S.roomCh && S.roomChId === want) return;
+    if (S.roomCh) { sb.removeChannel(S.roomCh); S.roomCh = null; S.roomChId = null; }
+    if (!want) return;
+    var f = 'room_id=eq.' + want;
+    S.roomChId = want;
+    S.roomCh = sb.channel('noble-room-' + S.me.id + '-' + want)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: f }, onMessageUpdate)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'room_members', filter: f }, onMemberChange)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'message_reactions', filter: f }, onReactionChange)
+      .subscribe();
+  }
+  function onMessageUpdate(p) {
+    if (!S.room || p.new.room_id !== S.room.id) return;
+    var i = S.messages.findIndex(function (x) { return x.id === p.new.id; }); if (i > -1) { S.messages[i] = p.new; renderMessages(false); }
+    if (!S.solo) refreshRooms();
+  }
+  function onMemberChange(p) {
+    var row = p.new && p.new.room_id ? p.new : p.old;
+    if (S.room && row && row.room_id === S.room.id && p.eventType === 'UPDATE') { S.members[row.user_id] = p.new; updateUnreadCounts(); }
+    else if (row && row.user_id === S.me.id && p.eventType !== 'UPDATE') refreshRooms();
+  }
+  function onReactionChange(p) {
+    var row = p.eventType === 'DELETE' ? p.old : p.new;
+    if (!S.room || !row || row.room_id !== S.room.id || row.user_id === S.me.id) return;
+    var list = S.reacts[row.message_id] = S.reacts[row.message_id] || [];
+    var i = list.findIndex(function (x) { return x.user_id === row.user_id && x.emoji === row.emoji; });
+    if (p.eventType === 'INSERT' && i < 0) list.push(row); else if (p.eventType === 'DELETE' && i > -1) list.splice(i, 1); else return;
+    renderMessages(false);
+  }
+  function onMessageInsert(p) {
         var m = p.new;
         if (m.sender_id !== S.me.id && !S.solo) {
           var rr = S.rooms.find(function (x) { return x.id === m.room_id; });
@@ -5658,26 +5703,49 @@
             msgPopup((r && r.type === 'group' ? r.name + ' · ' + who : who) + (mention ? ' (나를 언급)' : ''), m.body ? m.body.slice(0, 80) : '사진·파일을 보냈습니다', sp, function () { location.hash = '#room/' + m.room_id; });
           }
         }
-        refreshRooms();
+        if (!S.solo) { bumpUnread(m); refreshRooms(); }   // 새 창(팝업)은 방 목록이 없으므로 다시 불러오지 않음
+  }
+  function onQueueChange(p) {
+    queueRefreshSoon();
+    var row = p.new;
+    if (p.eventType === 'INSERT' && row && row.status === 'pending' && row.created_by !== S.me.id) queueAlert(row);
+  }
+  function subscribeQueueNotice() {
+    if (S.nChannel) sb.removeChannel(S.nChannel);
+    S.nChannel = sb.channel('noble-qn-' + S.me.id)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'care_queue_notice' }, function (p) {
+        var row = p.new;
+        if (row && typeof row.body === 'string') { S.qNotice = row; S.qNoticeErr = ''; if (qShown()) renderQueueBody(); }   // 다른 직원이 고친 공지를 바로 반영 (내 수정 창은 그대로 둠)
+        else queueRefreshSoon();   // 지워졌거나 내용이 오지 않은 경우: 다시 불러옴
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages' }, function (p) {
-        if (!S.room || p.new.room_id !== S.room.id) return;
-        var i = S.messages.findIndex(function (x) { return x.id === p.new.id; }); if (i > -1) { S.messages[i] = p.new; renderMessages(false); }
-        refreshRooms();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'room_members' }, function (p) {
-        var row = p.new && p.new.room_id ? p.new : p.old;
-        if (S.room && row && row.room_id === S.room.id && p.eventType === 'UPDATE') { S.members[row.user_id] = p.new; updateUnreadCounts(); }
-        else if (row && row.user_id === S.me.id && p.eventType !== 'UPDATE') refreshRooms();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, function (p) {
-        var row = p.eventType === 'DELETE' ? p.old : p.new;
-        if (!S.room || !row || row.room_id !== S.room.id || row.user_id === S.me.id) return;
-        var list = S.reacts[row.message_id] = S.reacts[row.message_id] || [];
-        var i = list.findIndex(function (x) { return x.user_id === row.user_id && x.emoji === row.emoji; });
-        if (p.eventType === 'INSERT' && i < 0) list.push(row); else if (p.eventType === 'DELETE' && i > -1) list.splice(i, 1); else return;
-        renderMessages(false);
-      })
+      .subscribe();
+  }
+  function subscribeRsv() {
+    if (S.rChannel) sb.removeChannel(S.rChannel);
+    S.rChannel = ['rsv_items', 'rsv_blocks', 'rsv_therapists', 'rsv_settings'].reduce(function (ch, t) {
+      return ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, function (p) { rsvApply(t, p); });
+    }, sb.channel('noble-rsv-' + S.me.id)).subscribe();
+  }
+  function subscribeRealtime() {
+    if (S.channel) { sb.removeChannel(S.channel); S.channel = null; }
+    var kind = popupKind();
+    if (kind === 'room' && POPUP_ROOM_ID) {   // 대화방 새 창: 그 방의 새 글만 (읽음·수정·공감은 syncRoomChannel 이 그 방만)
+      S.channel = sb.channel('noble-pop-' + S.me.id + '-' + POPUP_ROOM_ID)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: 'room_id=eq.' + POPUP_ROOM_ID }, onMessageInsert)
+        .subscribe();
+      return;
+    }
+    if (kind === 'queue') {   // 순서표 새 창: 순서표·순서표 공지만
+      S.channel = sb.channel('noble-popq-' + S.me.id).on('postgres_changes', { event: '*', schema: 'public', table: 'care_queue' }, onQueueChange).subscribe();
+      subscribeQueueNotice();
+      return;
+    }
+    if (kind === 'rsv') { subscribeRsv(); return; }   // 예약 새 창: 예약만
+    S.channel = sb.channel('noble-' + S.me.id)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, onMessageInsert)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'room_members', filter: 'user_id=eq.' + S.me.id }, onMemberChange)   // 내가 새 방에 들어간 것만
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'room_members' }, onMemberChange)   // 지우기는 서버에서 걸러지지 않음 (드묾)
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'message_reactions' }, onReactionChange)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'polls' }, function (p) {
         if (p.new && S.polls[p.new.id]) fetchPolls([p.new.id]);
       })
@@ -5701,31 +5769,16 @@
           }
         });
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'care_queue' }, function (p) {
-        queueRefreshSoon();
-        var row = p.new;
-        if (p.eventType === 'INSERT' && row && row.status === 'pending' && row.created_by !== S.me.id) queueAlert(row);
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'care_queue' }, onQueueChange)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'work_requests' }, function (p) {
         loadPending();
         if (p.eventType === 'UPDATE' && p.new.user_id === S.me.id && p.old && p.new.status !== '대기') toast('<b>근무 신청 ' + esc(p.new.status) + '</b> ' + esc(p.new.kind + ' ' + p.new.work_date), function () { S.workTab = 'mine'; location.hash = '#work'; });
         if (S.route.tab === 'work' && (S.workTab === 'mine' || S.workTab === 'all')) workList(S.workTab === 'all');   // 출퇴근·신청하기 화면은 그대로 둠
       })
       .subscribe();
-    /* 순서표 공지는 따로 만든 채널로 듣는다 — 11번 SQL 을 올리기 전에 앱이 먼저 올라가도(표가 아직 없어도) 위의 기존 실시간(메시지·순서표 등)에 영향이 없게 */
-    if (S.nChannel) sb.removeChannel(S.nChannel);
-    S.nChannel = sb.channel('noble-qn-' + S.me.id)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'care_queue_notice' }, function (p) {
-        var row = p.new;
-        if (row && typeof row.body === 'string') { S.qNotice = row; S.qNoticeErr = ''; if (qShown()) renderQueueBody(); }   // 다른 직원이 고친 공지를 바로 반영 (내 수정 창은 그대로 둠)
-        else queueRefreshSoon();   // 지워졌거나 내용이 오지 않은 경우: 다시 불러옴
-      })
-      .subscribe();
-    /* 예약(업데이트 12)도 따로 만든 채널로 듣는다 — 12번 SQL 을 올리기 전에 앱이 먼저 올라가도(표가 아직 없어도) 기존 실시간에 영향이 없게 */
-    if (S.rChannel) sb.removeChannel(S.rChannel);
-    S.rChannel = ['rsv_items', 'rsv_blocks', 'rsv_therapists', 'rsv_settings'].reduce(function (ch, t) {
-      return ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, function (p) { rsvApply(t, p); });
-    }, sb.channel('noble-rsv-' + S.me.id)).subscribe();
+    /* 순서표 공지·예약은 따로 만든 채널로 듣는다 — SQL 을 올리기 전에 앱이 먼저 올라가도(표가 아직 없어도) 위의 기존 실시간에 영향이 없게 */
+    subscribeQueueNotice();
+    subscribeRsv();
   }
 
   /* ================= 시트(모달) ================= */
