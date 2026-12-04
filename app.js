@@ -2080,6 +2080,15 @@
       var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = '출퇴근_' + m + '.csv'; document.body.appendChild(a); a.click(); a.remove();
     });
   }
+  /* v49w: 공동 팀장 — 고른 팀장의 팀원을 이 직원도 똑같이 대신 찍음 (update-12 SQL 의 att_co_of). 팀장으로 지정된 직원만 고를 수 있음 */
+  function attCoField(p) {
+    var ids = {};
+    Object.keys(S.profiles).forEach(function (k) { var x = S.profiles[k]; if (x.active && x.att_leader) ids[x.att_leader] = 1; });
+    if (p.att_co_of) ids[p.att_co_of] = 1;
+    var list = Object.keys(ids).map(function (k) { return S.profiles[k]; }).filter(function (x) { return x && x.id !== p.id; }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    return '<div class="field"><label for="asCo">공동 팀장 <span class="muted small">(이 팀장의 팀원 출퇴근을 함께 찍음)</span></label><select class="input" id="asCo"><option value="">없음</option>' +
+      list.map(function (x) { return '<option value="' + x.id + '"' + (p.att_co_of === x.id ? ' selected' : '') + '>' + esc(x.name) + (x.dept ? ' (' + esc(x.dept) + ')' : '') + ' 팀</option>'; }).join('') + '</select></div>';
+  }
   function attSetSheet(p, after) {
     if (!p) return;
     var isAdm = S.me.role === 'admin';
@@ -2089,14 +2098,23 @@
       '<div class="row2"><div class="field"><label for="asWs">기준 출근</label><input class="input" type="time" id="asWs" value="' + esc((p.work_start || '').slice(0, 5)) + '"></div><div class="field"><label for="asWe">기준 퇴근</label><input class="input" type="time" id="asWe" value="' + esc((p.work_end || '').slice(0, 5)) + '"></div></div>' +
       '<p class="muted small" style="margin:-6px 0 12px">지각·연장 표시 기준 · 비워 두면 계산하지 않습니다</p>' +
       '<div class="field"><label for="asLd">대신 찍어 주는 팀장</label><select class="input" id="asLd"><option value="">없음 (본인이 찍음)</option>' + leaders.map(function (x) { return '<option value="' + x.id + '"' + (p.att_leader === x.id ? ' selected' : '') + '>' + esc(x.name) + (x.dept ? ' (' + esc(x.dept) + ')' : '') + '</option>'; }).join('') + '</select></div>' +
+      attCoField(p) +
       '<label class="chk-row"><input type="checkbox" id="asMb"' + (p.mobile_punch ? ' checked' : '') + '> 스마트폰으로 출퇴근 허용 <span class="muted small">(PC 없는 직원 · 병원 와이파이에서만)</span></label>' +
       (isAdm ? '<label class="chk-row"><input type="checkbox" id="asMg"' + (p.att_manager ? ' checked' : '') + '> <b>전 직원 출퇴근 관리</b> <span class="muted small">(전체 현황·수정·엑셀)</span></label>' : '') +
       '<p class="err" id="asErr"></p><div class="sheet-actions"><button class="btn btn-line" data-close>취소</button><button class="btn btn-navy" id="asOk">저장</button></div>');
     $('#asOk', m).onclick = function () {
       var btn = this; btn.disabled = true;
       var mg = $('#asMg', m);
+      var coSel = $('#asCo', m), coNew = coSel ? (coSel.value || null) : (p.att_co_of || null), coChanged = coNew !== (p.att_co_of || null);
       sb.rpc('set_att_profile', { uid: p.id, ws: $('#asWs', m).value || null, we: $('#asWe', m).value || null, enabled: $('#asEn', m).checked, mobile: $('#asMb', m).checked, leader: $('#asLd', m).value || null, manager: mg ? mg.checked : !!p.att_manager }).then(function (r) {
         if (r.error) throw r.error;
+        if (!coChanged) return;
+        return sb.rpc('set_att_coleader', { uid: p.id, co: coNew }).then(function (r2) {
+          if (!r2.error) return;
+          var e2 = r2.error, miss = e2.code === 'PGRST202' || /set_att_coleader|att_co_of/.test(e2.message || '');
+          throw miss ? new Error('공동 팀장 기능은 업데이트 12 SQL(update-12-att-coleader.sql)을 먼저 실행해야 합니다. (다른 설정은 저장됨)') : e2;
+        });
+      }).then(function () {
         closeSheet(m); toast('저장했습니다');
         return reloadProfiles().then(function () { if (after) after(); });
       }).catch(function (e) { $('#asErr', m).textContent = errMsg(e); btn.disabled = false; });
