@@ -583,8 +583,9 @@
       /* v49k: "이름"을 치면 본문에 그 글자가 들어간 메시지만 찾던 문제 → 그 이름을 쓴 직원이 보낸 메시지도 같이 찾음
          (예: 내 이름을 검색하면 내가 쓴 글도 나오게). 본문검색 + 발신자이름검색 두 번 조회해서 합침 */
       var byName = Object.keys(S.profiles).filter(function (id) { return (S.profiles[id].name || '').indexOf(q) > -1; });
-      var qBody = sb.from('messages').select('id, room_id, sender_id, body, created_at').ilike('body', likePat(q)).eq('deleted', false)
-        .order('created_at', { ascending: false }).limit(60);
+      var qBody = sb.from('messages').select('id, room_id, sender_id, body, created_at').eq('deleted', false);
+      searchTerms(q).forEach(function (t) { qBody = qBody.ilike('body', likePat(t)); });   // v49v: 띄어쓰기로 나눈 단어가 모두 들어간 글 (떨어져 있어도 됨) — 방 안 검색과 같은 방식
+      qBody = qBody.order('created_at', { ascending: false }).limit(60);
       var qBy = byName.length ? sb.from('messages').select('id, room_id, sender_id, body, created_at').in('sender_id', byName).eq('deleted', false)
         .order('created_at', { ascending: false }).limit(60) : null;
       Promise.all([qBody, qBy || Promise.resolve({ data: [] })]).then(function (rs) {
@@ -611,7 +612,7 @@
       var day = ymd(m.created_at);
       if (day !== lastDay) { items += '<div class="rs-day">' + dayLabel(m.created_at) + '</div>'; lastDay = day; }
       items += '<button class="hit" data-hit="' + m.id + '">' + av(p, 'sm') + '<span class="hit-main"><span class="hit-top"><b>' + esc(r.name || '') + '</b><time>' + hm(m.created_at) + '</time></span>' +
-        '<span class="hit-body"><em>' + esc(p.name) + '</em> ' + hl(around(m.body, q), q) + '</span></span></button>';
+        '<span class="hit-body"><em>' + esc(p.name) + '</em> ' + hl(around(m.body, searchTerms(q)), searchTerms(q)) + '</span></span></button>';
     });
     return items + (!full && ms.length > 5 ? '<button type="button" class="sm-more" data-smtab="msg">메시지 더 보기 (' + ms.length + (ms.length >= 60 ? '+' : '') + '건) ›</button>' : '');
   }
@@ -1256,10 +1257,17 @@
 
   /* @언급 · 답장 · 공감 · 대화방 공지 */
   function roomPeople() { return Object.keys(S.members).map(function (u) { return S.profiles[u]; }).filter(Boolean); }
+  /* v49v: 검색어(띄어쓰기로 나눈 단어들)가 글에 모두 들어 있는지 — 대소문자 구분 없음 */
+  function searchTerms(q) { return String(q || '').trim().split(/\s+/).filter(function (s) { return s.length > 0; }); }
+  function hasAllTerms(text, terms) {
+    var low = String(text || '').toLowerCase();
+    return terms.every(function (t) { return low.indexOf(t.toLowerCase()) > -1; });
+  }
   function fmtBody(body) {
     var h = linkify(body);
-    if (S.searchQ && S.searchQ.length >= 2) {
-      S.searchQ.split(/\s+/).filter(function (s) { return s.length > 0; }).forEach(function (t) {
+    var sTerms = S.searchQ && S.searchQ.length >= 2 ? searchTerms(S.searchQ) : [];
+    if (sTerms.length && hasAllTerms(body, sTerms)) {   // v49v: 검색어가 모두 들어 있는 글에만 노란 표시 (한 단어만 있는 글까지 칠해져 결과처럼 보이던 문제)
+      sTerms.forEach(function (t) {
         h = h.replace(new RegExp('(' + reRx(esc(t)) + ')(?![^<]*>)', 'gi'), '<mark>$1</mark>');
       });
     }
