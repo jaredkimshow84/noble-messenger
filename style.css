@@ -1167,3 +1167,26 @@ html.fs-xl .q-by{font-size:15px}
   .q-when .q-time{padding-top:0}
   .q-by{margin-top:0;min-width:0}
 }
+/* v49x: 사진 · 파일 · 링크 모아보기 */
+.md-modal .sheet{width:min(560px,100%)}
+.md-tabs{margin:0 0 12px;position:sticky;top:-18px;z-index:2}
+.md-tabs button{display:flex;align-items:center;justify-content:center;gap:6px}
+.md-tabs svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.md-mon{font-size:13px;font-weight:700;color:var(--muted);margin:12px 2px 6px}
+.md-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+@media (min-width:480px){.md-grid{grid-template-columns:repeat(4,1fr)}}
+.md-ph{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;background:var(--bg)}
+.md-ph a{display:block;width:100%;height:100%}
+.md-ph img{width:100%;height:100%;object-fit:cover;display:block}
+.md-phjump{position:absolute;right:4px;bottom:4px;width:28px;height:28px;border-radius:8px;background:rgba(13,36,64,.72);display:flex;align-items:center;justify-content:center}
+.md-phjump svg{width:15px;height:15px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.md-row{display:flex;align-items:center;gap:8px;padding:10px 2px;border-bottom:1px solid var(--line)}
+.md-main{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:10px;color:inherit;text-decoration:none}
+.md-main>svg{flex:0 0 auto;width:30px;height:30px;padding:6px;border-radius:9px;background:var(--bg);fill:none;stroke:var(--navy);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.md-txt{min-width:0;display:flex;flex-direction:column;gap:2px}
+.md-txt b{font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.md-txt span{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.md-txt .md-url{color:#2563eb}
+.md-jump{flex:0 0 auto;font-size:12.5px;font-weight:700;color:var(--navy);padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:#fff;white-space:nowrap}
+.md-more{width:100%;margin-top:12px}
+.md-wait{text-align:center;padding:14px 0}

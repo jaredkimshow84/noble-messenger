@@ -36,7 +36,7 @@
     calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
     pencil: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="M14.5 7.5l3 3"/>', tobottom: '<path d="M12 5v14M6 13l6 6 6-6"/>', plus: '<path d="M12 5v14M5 12h14"/>', back: '<path d="M15 18l-6-6 6-6"/>', clip: '<path d="M21 11l-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/>',
     more: '<circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/>', search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
-    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>', save: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', mute: '<path d="M11 5L6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6"/>',
+    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>', save: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', mute: '<path d="M11 5L6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6"/>', link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>', photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
     x: '<path d="M6 6l12 12M18 6L6 18"/>', down: '<path d="M12 4v12M6 11l6 6 6-6M5 20h14"/>',
     pop: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     pin: '<path d="M9 3h6l-1 7 3 3H7l3-3z"/><path d="M12 13v8"/>',
@@ -1752,12 +1752,106 @@
   }
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { markRead(); catchUp(); if (S.me) { reloadProfiles().then(function () { return loadRooms(); }).then(function () { if (S.route.tab === 'chats') renderRoomList(); }); loadNotices(); loadQueue(); loadPending(); if (S.route.tab === 'rsv' && rsvShown()) rsvLoad(); } } });
 
+  /* v49x: 이 대화방의 사진 · 파일 · 링크 모아보기 (카카오워크 "사진, 동영상 / 파일 / 링크" 와 같은 기능)
+     · 지운 글·내가 "대화 내용 지우고 나가기" 한 이전 글은 빼고, 최신순으로 한 번에 60개씩 (더 보기)
+     · 사진·파일을 누르면 열기, "대화에서 보기" 를 누르면 그 글 위치로 이동 */
+  var URL_RE = /https?:\/\/[^\s<>"']+/g;
+  function mdLinks(rows) {   // 글 하나에 링크가 여러 개면 각각 한 줄 (같은 글 안 중복은 한 번만)
+    var out = [];
+    rows.forEach(function (m) {
+      var seen = {}, list = String(m.body || '').match(URL_RE) || [];
+      list.forEach(function (u) { u = u.replace(/[).,!?\]]+$/, ''); if (!seen[u]) { seen[u] = 1; out.push({ m: m, url: u }); } });
+    });
+    return out;
+  }
+  function mdHost(u) { var h = /^https?:\/\/([^\/?#]+)/i.exec(u); return h ? h[1].replace(/^www\./i, '') : u; }
+  function mediaSheet(tab) {
+    if (!S.room) return;
+    var rid = S.room.id, cl = S.room.info && S.room.info.cleared_at, PAGE = 60;
+    var st = { tab: tab || 'photo', rows: [], more: false, busy: false, seq: 0 };
+    var m = sheet('사진 · 파일 · 링크',
+      '<div class="seg md-tabs" role="tablist">' +
+        '<button type="button" data-mdtab="photo">' + svg('photo') + '사진</button>' +
+        '<button type="button" data-mdtab="file">' + svg('file') + '파일</button>' +
+        '<button type="button" data-mdtab="link">' + svg('link') + '링크</button></div>' +
+      '<div class="md-body" id="mdBody"></div>');
+    m.classList.add('md-modal');
+    var box = $('#mdBody', m);
+    function query(before) {
+      var q = sb.from('messages').select('id, room_id, sender_id, body, created_at, file_path, file_name, file_type, file_size').eq('room_id', rid).eq('deleted', false);
+      if (st.tab === 'photo') q = q.not('file_path', 'is', null).like('file_type', 'image/%');
+      else if (st.tab === 'file') q = q.not('file_path', 'is', null).not('file_type', 'like', 'image/%');
+      else q = q.ilike('body', '%http%');
+      if (cl) q = q.gt('created_at', cl);
+      if (before) q = q.lt('created_at', before);
+      return q.order('created_at', { ascending: false }).limit(PAGE);
+    }
+    function who(r) { var p = S.profiles[r.sender_id]; return p ? esc(p.name) : ''; }
+    function jumpBtn(r) { return '<button type="button" class="md-jump" data-mdjump="' + r.id + '">대화에서 보기</button>'; }
+    function render() {
+      $$('[data-mdtab]', m).forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-mdtab') === st.tab ? 'true' : 'false'); });
+      var rows = st.rows, h = '';
+      if (st.tab === 'photo') {
+        var lastMon = '';
+        rows.forEach(function (r) {
+          var mon = d(r.created_at).getFullYear() + '년 ' + (d(r.created_at).getMonth() + 1) + '월';
+          if (mon !== lastMon) { h += (lastMon ? '</div>' : '') + '<div class="md-mon">' + mon + '</div><div class="md-grid">'; lastMon = mon; }
+          var u = cachedUrl(r.file_path);
+          h += '<div class="md-ph"><a data-path="' + esc(r.file_path) + '" href="' + (u || '#') + '" target="_blank" rel="noopener" title="' + who(r) + ' · ' + esc(dayLabel(r.created_at)) + '"><img alt="' + esc(r.file_name || '사진') + '"' + (u ? ' src="' + u + '"' : '') + ' loading="lazy" decoding="async"></a>' +
+            '<button type="button" class="md-phjump" data-mdjump="' + r.id + '" aria-label="대화에서 보기" title="대화에서 보기">' + svg('chat') + '</button></div>';
+        });
+        if (lastMon) h += '</div>';
+      } else if (st.tab === 'file') {
+        h = rows.map(function (r) {
+          var u = cachedUrl(r.file_path);
+          return '<div class="md-row"><a class="md-main" data-path="' + esc(r.file_path) + '" data-dl="' + esc(r.file_name || 'file') + '" href="' + (u ? u + '&download=' + encodeURIComponent(r.file_name || 'file') : '#') + '" target="_blank" rel="noopener">' + svg('file') +
+            '<span class="md-txt"><b>' + esc(r.file_name || '파일') + '</b><span>' + [size(r.file_size), who(r), ymd(r.created_at)].filter(Boolean).join(' · ') + '</span></span></a>' + jumpBtn(r) + '</div>';
+        }).join('');
+      } else {
+        h = mdLinks(rows).map(function (x) {
+          return '<div class="md-row"><a class="md-main" href="' + esc(x.url) + '" target="_blank" rel="noopener">' + svg('link') +
+            '<span class="md-txt"><b>' + esc(mdHost(x.url)) + '</b><span class="md-url">' + esc(x.url) + '</span><span>' + [who(x.m), ymd(x.m.created_at)].filter(Boolean).join(' · ') + '</span></span></a>' + jumpBtn(x.m) + '</div>';
+        }).join('');
+      }
+      if (!rows.length && !st.busy) h = '<p class="empty">' + (st.tab === 'photo' ? '이 대화방에 보낸 사진이 없습니다.' : st.tab === 'file' ? '이 대화방에 보낸 파일이 없습니다.' : '이 대화방에 보낸 링크가 없습니다.') + '</p>';
+      if (st.busy) h += '<p class="muted small md-wait">불러오는 중…</p>';
+      else if (st.more) h += '<button type="button" class="btn btn-line md-more" id="mdMore">더 보기</button>';
+      box.innerHTML = h;
+      var mb = $('#mdMore', m); if (mb) mb.onclick = function () { load(true); };
+      $$('[data-mdjump]', m).forEach(function (b) {
+        b.onclick = function () {
+          var id = +b.getAttribute('data-mdjump'), r = st.rows.filter(function (x) { return x.id === id; })[0];
+          if (!r || !S.room || S.room.id !== rid) return;
+          closeSheet(m); jumpToMsg(r);
+        };
+      });
+      var need = rows.filter(function (r) { return r.file_path && !cachedUrl(r.file_path); }).map(function (r) { return r.file_path; });
+      if (need.length) signUrls(need);
+    }
+    function load(more) {
+      var seq = ++st.seq, before = more && st.rows.length ? st.rows[st.rows.length - 1].created_at : null;
+      if (!more) st.rows = [];
+      st.busy = true; render();
+      query(before).then(function (r) {
+        if (seq !== st.seq || !m.parentNode) return;
+        st.busy = false;
+        if (r.error) { box.innerHTML = '<p class="err">불러오지 못했습니다. 잠시 후 다시 시도해 주세요.</p>'; return; }
+        var got = r.data || [];
+        st.rows = st.rows.concat(got); st.more = got.length === PAGE;
+        render();
+      });
+    }
+    $$('[data-mdtab]', m).forEach(function (b) { b.onclick = function () { var t = b.getAttribute('data-mdtab'); if (t === st.tab) return; st.tab = t; st.more = false; load(false); }; });
+    load(false);
+    return m;
+  }
   function roomMenu() {
     var info = S.room.info || {}, grp = info.type === 'group';
     var mem = Object.keys(S.members).map(function (u) { return S.profiles[u]; }).filter(Boolean);
     var m = sheet(grp ? esc(info.name) : '대화 설정',
       '<p class="muted small" style="margin-bottom:8px">참여자 ' + mem.length + '명</p><div class="chips" style="margin-bottom:16px">' + mem.map(function (p) { return '<span>' + esc(p.name) + '</span>'; }).join('') + '</div>' +
       '<div style="display:grid;gap:8px">' +
+      '<button class="btn btn-line" id="mediaBtn">사진 · 파일 · 링크 모아보기</button>' +
       (grp ? '<button class="btn btn-line" id="addMem">사람 추가</button><button class="btn btn-line" id="rename">방 이름 바꾸기</button>' : '') +
       '<button class="btn btn-line" id="pinBtn">' + (info.pinned ? '상단 고정 해제' : '채팅방 상단 고정') + '</button>' +
       '<button class="btn btn-line" id="muteBtn">' + (info.muted ? '알림 켜기' : '이 방 알림 끄기') + '</button>' +
@@ -1766,6 +1860,7 @@
       (grp ? '' : '<button class="btn btn-line" id="clearLeave" style="color:#c0392b">대화 내용 지우고 나가기</button>') +
       '<button class="btn btn-line" data-close>닫기</button></div>');
     $('#colorBtn', m).onclick = function () { closeSheet(m); colorSheet(S.room.info); };
+    $('#mediaBtn', m).onclick = function () { closeSheet(m); mediaSheet('photo'); };
     $('#leave', m).onclick = function () { if (!confirmInline(this, '한 번 더 누르면 나갑니다')) return; closeSheet(m); leaveOrHide(S.room.info); };
     var cl = $('#clearLeave', m); if (cl) cl.onclick = function () { if (!confirmInline(this, '내 화면의 대화가 지워집니다. 한 번 더 누르세요')) return; closeSheet(m); leaveOrHide(S.room.info, true); };
     $('#muteBtn', m).onclick = function () { closeSheet(m); if (S.room.info) toggleMute(S.room.info); };
