@@ -1179,7 +1179,7 @@
         '<div class="col">' + (mine ? '' : '<div class="who">' + esc(p.name || '') + (pTag(p) ? '<span class="who-tag">' + esc(pTag(p)) + '</span>' : '') + '</div>') +
         '<div class="line"><div class="col" style="gap:4px">' + content + '</div><span class="meta">' + (un ? '<span class="unread">' + un + '</span>' : '') + '<time>' + hm(m.created_at) + '</time></span>' +
         (!m.deleted && m.body && !m.poll_id ? '<button class="copy-btn" data-act="copy" title="복사" aria-label="메시지 복사">' + svg('copy') + '</button>' : '') +
-        (!m.deleted && m.body && !m.poll_id ? '<button class="copy-btn q-btn' + (qm[m.id] && qm[m.id].status === 'pending' ? ' on' : '') + '" data-act="queue" title="진료순서표에 올리기" aria-label="진료순서표에 올리기">' + svg('queue') + '</button>' : '') +
+        (!m.deleted && m.body && !m.poll_id && isGroupRoom() ? '<button class="copy-btn q-btn' + (qm[m.id] && qm[m.id].status === 'pending' ? ' on' : '') + '" data-act="queue" title="진료순서표에 올리기" aria-label="진료순서표에 올리기">' + svg('queue') + '</button>' : '') +
         (!m.deleted ? '<span class="msg-acts"><button data-act="react" title="공감" aria-label="공감">' + svg('smile') + '</button><button data-act="reply" title="답장" aria-label="답장">' + svg('reply') + '</button><button data-act="more" title="더보기" aria-label="더보기">' + svg('more') + '</button></span>' : '') +
         '</div>' + (rh || qtag ? '<div class="msg-extra">' + rh + qtag + '</div>' : '') + '</div></div>';
       prev = m;
@@ -1513,15 +1513,15 @@
       '<div style="display:grid;gap:8px">' +
       '<button class="btn btn-line" id="mReply">답장</button>' +
       (m.body ? '<button class="btn btn-line" id="mCopy">복사</button>' : '') +
-      (m.body && !m.poll_id ? '<button class="btn btn-line" id="mQueue">진료순서표에 올리기</button>' : '') +
-      (isGroupRoom() ? '<button class="btn btn-line" id="mNotice">이 메시지를 대화방 공지로 등록</button>' : '') +   // v49y: 1:1·나와의 채팅에서는 공지 등록 없음 (순서표 단추 옆이라 잘못 누르는 일이 잦음)
+      (m.body && !m.poll_id && isGroupRoom() ? '<button class="btn btn-line" id="mQueue">진료순서표에 올리기</button>' : '') +   // v49y: 1:1·나와의 채팅에서는 순서표에 올리기 없음 (개인 대화를 실수로 올리는 일 방지)
+      '<button class="btn btn-line" id="mNotice">이 메시지를 대화방 공지로 등록</button>' +
       (mine ? '<button class="btn btn-danger" id="mDel">삭제</button>' : '') +
       '<button class="btn btn-line" data-close>닫기</button></div>');
     $$('[data-e]', s).forEach(function (b) { b.onclick = function () { closeSheet(s); toggleReact(m.id, b.getAttribute('data-e')); }; });
     $('#mReply', s).onclick = function () { closeSheet(s); setReply(m); };
     var c = $('#mCopy', s); if (c) c.onclick = function () { closeSheet(s); copyText(m.body); };
     var mq = $('#mQueue', s); if (mq) mq.onclick = function () { closeSheet(s); queueFromMessage(m); };
-    var mn = $('#mNotice', s); if (mn) mn.onclick = function () { closeSheet(s); setRoomNotice(m.id); };
+    $('#mNotice', s).onclick = function () { closeSheet(s); setRoomNotice(m.id); };
     var dl = $('#mDel', s); if (dl) dl.onclick = function () { if (!confirmInline(dl, '한 번 더 누르면 삭제됩니다')) return; closeSheet(s); deleteMessage(m.id); };
   }
   function setRoomNotice(mid) {
