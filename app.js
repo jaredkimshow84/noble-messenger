@@ -1506,6 +1506,7 @@
       try { document.execCommand('copy'); done(); } catch (e) { toast('복사하지 못했습니다'); } ta.remove();
     }
   }
+  function isGroupRoom() { return !!(S.room && S.room.info && S.room.info.type === 'group'); }
   function msgSheet(m) {
     var mine = m.sender_id === S.me.id;
     var s = sheet('메시지', '<div class="emoji-row">' + EMOJIS.map(function (e) { return '<button' + (isTextReact(e) ? ' class="txt"' : '') + ' data-e="' + e + '" aria-label="' + e + ' 공감">' + e + '</button>'; }).join('') + '</div>' +
@@ -1513,14 +1514,14 @@
       '<button class="btn btn-line" id="mReply">답장</button>' +
       (m.body ? '<button class="btn btn-line" id="mCopy">복사</button>' : '') +
       (m.body && !m.poll_id ? '<button class="btn btn-line" id="mQueue">진료순서표에 올리기</button>' : '') +
-      '<button class="btn btn-line" id="mNotice">이 메시지를 대화방 공지로 등록</button>' +
+      (isGroupRoom() ? '<button class="btn btn-line" id="mNotice">이 메시지를 대화방 공지로 등록</button>' : '') +   // v49y: 1:1·나와의 채팅에서는 공지 등록 없음 (순서표 단추 옆이라 잘못 누르는 일이 잦음)
       (mine ? '<button class="btn btn-danger" id="mDel">삭제</button>' : '') +
       '<button class="btn btn-line" data-close>닫기</button></div>');
     $$('[data-e]', s).forEach(function (b) { b.onclick = function () { closeSheet(s); toggleReact(m.id, b.getAttribute('data-e')); }; });
     $('#mReply', s).onclick = function () { closeSheet(s); setReply(m); };
     var c = $('#mCopy', s); if (c) c.onclick = function () { closeSheet(s); copyText(m.body); };
     var mq = $('#mQueue', s); if (mq) mq.onclick = function () { closeSheet(s); queueFromMessage(m); };
-    $('#mNotice', s).onclick = function () { closeSheet(s); setRoomNotice(m.id); };
+    var mn = $('#mNotice', s); if (mn) mn.onclick = function () { closeSheet(s); setRoomNotice(m.id); };
     var dl = $('#mDel', s); if (dl) dl.onclick = function () { if (!confirmInline(dl, '한 번 더 누르면 삭제됩니다')) return; closeSheet(s); deleteMessage(m.id); };
   }
   function setRoomNotice(mid) {
