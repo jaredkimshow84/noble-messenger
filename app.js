@@ -692,7 +692,7 @@
   }
   /* 오래된 메시지도 찾아가기: 그 메시지 주변을 불러와서 이동 */
   function jumpToMsg(m) {
-    if (S.messages.some(function (x) { return x.id === m.id; })) { jumpTo(m.id, S.searchQ); return; }
+    if (S.messages.some(function (x) { return x.id === m.id; })) { jumpTo(m.id, S.searchQ, true); return; }
     var rid = S.room.id, cl = S.room.info && S.room.info.cleared_at;
     var bq = sb.from('messages').select('*').eq('room_id', rid).lt('created_at', m.created_at); if (cl) bq = bq.gt('created_at', cl);
     Promise.all([
@@ -701,7 +701,7 @@
     ]).then(function (res) {
       if (!S.room || S.room.id !== rid) return;
       S.messages = (res[0].data || []).reverse().concat(res[1].data || []); S.hasOlder = (res[0].data || []).length === 20;
-      renderMessages(false); setTimeout(function () { jumpTo(m.id, S.searchQ); }, 60);
+      renderMessages(false); setTimeout(function () { jumpTo(m.id, S.searchQ, true); }, 60);
     });
   }
   function roomSearchBar(forceOpen) {
@@ -1322,9 +1322,24 @@
       if (r.data && r.data.length) renderMessages(false);
     });
   }
-  function jumpTo(id, q) {
+  /* v50: 화면에 아직 안 불러온 오래된 메시지(공지·답장 원문 등)도 바로 찾아감 — 그 메시지를 서버에서 찾아 주변을 불러온 뒤 이동
+     (예전에는 "위로 올려 '이전 메시지 보기'를 눌러 주세요" 안내만 떴음) */
+  function jumpTo(id, q, noFetch) {
     var el = $('.msg[data-id="' + id + '"]');
-    if (!el) { toast('이전 메시지입니다. 위로 올려 \'이전 메시지 보기\'를 눌러 주세요.'); return; }
+    if (!el) {
+      if (noFetch || !S.room) { toast('메시지를 찾지 못했습니다.'); return; }
+      var rid = S.room.id;
+      toast('메시지를 찾는 중…');
+      sb.from('messages').select('id, room_id, created_at, deleted').eq('id', id).maybeSingle().then(function (r) {
+        if (!S.room || S.room.id !== rid) return;
+        var m = r && r.data, cl = S.room.info && S.room.info.cleared_at;
+        if (r.error || !m || m.room_id !== rid) { toast('메시지를 찾지 못했습니다.'); return; }
+        if (m.deleted) { toast('삭제된 메시지입니다.'); return; }
+        if (cl && m.created_at <= cl) { toast('대화 내용을 지운 이전 메시지라 볼 수 없습니다.'); return; }
+        jumpToMsg(m);
+      });
+      return;
+    }
     el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('flash'); setTimeout(function () { el.classList.remove('flash'); }, 1600);
   }
   function setReply(m) {
