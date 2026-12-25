@@ -2456,7 +2456,8 @@
       sb.from('work_requests').select('user_id, kind, work_date').eq('status', '승인').in('kind', ['연차', '반차']).gte('work_date', from).lte('work_date', to).limit(5000)
     ]).then(function (res) {
       res.forEach(function (r) { if (r.error) throw r.error; });
-      var staff = (res[0].data || []).filter(function (s) { return s.active; }), marks = res[1].data || [], reqs = res[2].data || [];
+      if (leaveSyncStaff(res[0].data || [])) return;   // v52: 표에 없는 메신저 직원을 넣는 중 → 끝나면 다시 그림
+      var staff = (res[0].data || []).filter(function (s) { return s.active && !lvIsDoctorRow(s); }), marks = res[1].data || [], reqs = res[2].data || [];
       var mk = function (s) { return marks.filter(function (m) { return m.staff_id === s.id; }); };
       var rq = function (s) { return s.user_id ? reqs.filter(function (r) { return r.user_id === s.user_id; }) : []; };
       S.leaveData = { Y: Y, staff: staff, rows: staff.map(function (s) {
@@ -2488,6 +2489,40 @@
     }).catch(function (e) {
       var t = $('#lvT'); if (t) t.innerHTML = '<p class="empty">' + esc(errMsg(e)) + (/leave_/.test(errMsg(e)) ? '<br>연차 현황 SQL(update-13-leave.sql)을 먼저 실행해 주세요.' : '') + '</p>';
     });
+  }
+  /* v52: 연차 현황에 메신저의 모든 직원이 나오게 (의사·한의사 제외)
+     · 표에 없는 직원(메신저 계정 기준)은 자동으로 줄을 만들어 넣음 — 입사일·잔여일수는 이름을 눌러 입력
+     · 이름이 같은데 계정 연결이 안 된 줄은 자동 연결 (같은 이름의 직원이 한 명일 때만)
+     · "표에서 빼기" 한 직원은 다시 넣지 않음 · 의사·한의사(직위/부서에 '원장'·'의사')는 표에서 제외 */
+  function lvIsDoctor(p) { return !!p && /원장|의사/.test((p.dept || '') + ' ' + (p.title || '')); }
+  function lvIsDoctorRow(s) { return s.user_id ? lvIsDoctor(S.profiles[s.user_id]) : /원장|의사/.test(s.title || ''); }
+  var lvSyncing = false, lvSyncedAt = 0;
+  function leaveSyncStaff(all) {
+    if (lvSyncing || Date.now() - lvSyncedAt < 5000) return false;   // 한 번 넣고 다시 그릴 때 또 돌지 않게
+    var byUser = {}, byName = {}, nameCount = {};
+    all.forEach(function (s) { if (s.user_id) byUser[s.user_id] = s; (byName[s.name] = byName[s.name] || []).push(s); });
+    var people = Object.keys(S.profiles).map(function (k) { return S.profiles[k]; }).filter(function (p) { return p && p.active && p.name && !lvIsDoctor(p); });
+    people.forEach(function (p) { nameCount[p.name] = (nameCount[p.name] || 0) + 1; });
+    var link = [], add = [], maxSort = all.reduce(function (m, s) { return Math.max(m, +s.sort || 0); }, 0);
+    people.sort(function (a, b) { return a.name.localeCompare(b.name, 'ko'); }).forEach(function (p) {
+      if (byUser[p.id]) return;
+      var same = (byName[p.name] || []).filter(function (s) { return !s.user_id; });
+      if (same.length) { if (nameCount[p.name] === 1 && same.length === 1) link.push({ id: same[0].id, user_id: p.id }); return; }
+      maxSort += 10;
+      add.push({ name: p.name, title: [p.dept, p.title].filter(function (x) { return x && x !== '공통'; }).join(' '), phone: '', user_id: p.id, note: '', sort: maxSort, active: true });
+    });
+    if (!link.length && !add.length) { lvSyncedAt = Date.now(); return false; }
+    lvSyncing = true;
+    var jobs = link.map(function (l) { return sb.from('leave_staff').update({ user_id: l.user_id }).eq('id', l.id).is('user_id', null); });
+    if (add.length) jobs.push(sb.from('leave_staff').insert(add));
+    Promise.all(jobs).then(function (rs) {
+      lvSyncing = false; lvSyncedAt = Date.now();
+      var bad = rs.filter(function (r) { return r && r.error; });
+      if (bad.length) toast('직원 일부를 표에 넣지 못했습니다: ' + esc(errMsg(bad[0].error)));
+      else if (add.length) toast('메신저 직원 ' + add.length + '명을 연차 현황에 추가했습니다');
+      renderLeave();
+    });
+    return true;
   }
   function leaveStaffSheet(s) {
     var isNew = !s; s = s || { name: '', title: '', phone: '', hire_date: null, reset_month: null, base_days: null, base_date: null, grant_days: null, grant_from: null, note: '', user_id: null, sort: 0, active: true };
