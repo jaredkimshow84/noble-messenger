@@ -2369,14 +2369,253 @@
     });
   }
 
+  /* ================= 연차 현황 (관리자) =================
+     엑셀 '연월차현황' 양식 그대로: 성함 | 직위 & 직함 | 전화번호 | 입사일 | 리셋월 | 잔여일수 | 1월~12월 (+ 비고)
+     월 칸 = ① 관리자가 직접 적은 기록(예전 엑셀에서 가져온 것 포함) + ② 메신저에서 승인된 연차·반차 신청(자동)
+     잔여일수 = 기준 잔여일수 − 기준일 다음 날부터 쓴 연차(연차 1, 반차 0.5).
+               리셋월이 지나면(기준일이 리셋 전이면) 새 부여일수(직접 입력값, 없으면 근로기준법 계산) − 리셋 이후 사용 */
+  var LV = {
+    // '7,17' '13.25.26.27' '24-30' '23~30' '10(반)' '12반' '1OT' → [{d:7,amt:1},…] (OT 등 알 수 없는 글자는 세지 않음)
+    parse: function (text) {
+      var out = [];
+      String(text || '').replace(/\)(?=\d)/g, '),').split(/[,\s/·]+|\.(?=\d)/).forEach(function (tok) {
+        tok = tok.trim(); if (!tok) return;
+        var half = /\(?반\)?$/.test(tok), core = tok.replace(/\(?반\)?$/, '').trim();
+        var rg = /^(\d{1,2})\s*[-~]\s*(\d{1,2})$/.exec(core);
+        if (rg) { for (var i = +rg[1]; i <= +rg[2] && i <= 31; i++) out.push({ d: i, amt: half ? 0.5 : 1 }); return; }
+        if (/^\d{1,2}$/.test(core) && +core >= 1 && +core <= 31) out.push({ d: +core, amt: half ? 0.5 : 1 });
+      });
+      return out;
+    },
+    iso: function (y, m, dd) { return y + '-' + String(m).padStart(2, '0') + '-' + String(dd).padStart(2, '0'); },
+    // 근로기준법: 1년 미만 = 1개월 개근마다 1일(최대 11일) / 1년 이상 = 15일 + 2년마다 1일(최대 25일). 리셋일 기준으로 계산
+    lawGrant: function (hire, at) {
+      if (!hire || !at) return null;
+      var h = new Date(hire + 'T00:00:00'), a = new Date(at + 'T00:00:00');
+      var mo = (a.getFullYear() - h.getFullYear()) * 12 + (a.getMonth() - h.getMonth()) - (a.getDate() < h.getDate() ? 1 : 0);
+      if (mo < 0) return 0;
+      if (mo < 12) return Math.min(11, mo);
+      var yrs = Math.floor(mo / 12);
+      return Math.min(25, 15 + Math.floor((yrs - 1) / 2));
+    },
+    resetMonth: function (s) { return s.reset_month || (s.hire_date ? +s.hire_date.slice(5, 7) : null); },
+    // 오늘 기준 가장 최근 리셋일(리셋월 1일)과 다음 리셋일
+    period: function (s, today) {
+      var rm = LV.resetMonth(s); if (!rm) return null;
+      var y = +today.slice(0, 4), r = LV.iso(y, rm, 1);
+      if (r > today) r = LV.iso(y - 1, rm, 1);
+      return { from: r, to: LV.iso(+r.slice(0, 4) + 1, rm, 1) };
+    },
+    // 이 직원이 쓴 날 목록 {날짜: 일수} — 직접 기록 + 승인된 신청 (같은 날은 한 번만, 큰 값)
+    used: function (s, marks, reqs) {
+      var u = {};
+      (marks || []).forEach(function (mk) {
+        LV.parse(mk.text).forEach(function (t) { var k = LV.iso(mk.year, mk.month, t.d); u[k] = Math.max(u[k] || 0, t.amt); });
+      });
+      (reqs || []).forEach(function (r) { var k = r.work_date, a = r.kind === '반차' ? 0.5 : 1; u[k] = Math.max(u[k] || 0, a); });
+      return u;
+    },
+    sum: function (u, after, before) {   // after < 날짜 < before (after 는 그날 미포함, before 미포함)
+      var t = 0; Object.keys(u).forEach(function (k) { if ((!after || k > after) && (!before || k < before)) t += u[k]; }); return t;
+    },
+    remaining: function (s, u, today) {
+      var p = LV.period(s, today);
+      if (s.base_days != null && s.base_date && (!p || s.base_date >= p.from))
+        return { days: +s.base_days - LV.sum(u, s.base_date, p ? p.to : null), how: s.base_date + ' 기준 ' + (+s.base_days) + '일에서 그 뒤 사용분 차감' };
+      if (!p) return { days: null, how: '입사일·리셋월을 넣으면 계산됩니다' };
+      var dayBefore = ymd(new Date(new Date(p.from + 'T00:00:00').getTime() - 864e5));
+      var own = s.grant_days != null && s.grant_from === p.from, g = own ? +s.grant_days : LV.lawGrant(s.hire_date, p.from);
+      if (g == null) return { days: null, how: '입사일을 넣거나 부여일수를 직접 입력해 주세요' };
+      return { days: g - LV.sum(u, dayBefore, p.to), how: p.from + ' 리셋 · 부여 ' + g + '일' + (own ? '(직접 입력)' : '(자동 계산)') + '에서 사용분 차감' };
+    },
+    fmtDays: function (v) { return v == null ? '' : (Math.round(v * 10) / 10) + '일'; },
+    // 월 칸 글자: 직접 기록 그대로 + 기록에 없는 승인 신청 날짜(반차는 '(반)')
+    cell: function (mark, reqs) {
+      var txt = mark ? String(mark.text || '').trim() : '', have = {};
+      LV.parse(txt).forEach(function (t) { have[t.d] = 1; });
+      var auto = (reqs || []).slice().sort(function (a, b) { return a.work_date < b.work_date ? -1 : 1; })
+        .filter(function (r) { var dd = +r.work_date.slice(8, 10); if (have[dd]) return false; have[dd] = 1; return true; })
+        .map(function (r) { return +r.work_date.slice(8, 10) + (r.kind === '반차' ? '(반)' : ''); });
+      return { manual: txt, auto: auto.join(','), text: [txt, auto.join(',')].filter(Boolean).join(',') };
+    }
+  };
+
+  function renderLeave() {
+    var box = $('#wcontent'); if (!box) return;
+    var Y = S.leaveYear || (S.leaveYear = new Date().getFullYear());
+    box.innerHTML = '<div class="toolbar lv-bar"><select class="input" id="lvY" aria-label="연도">' + [Y - 2, Y - 1, Y, Y + 1].filter(function (v, i, a) { return a.indexOf(v) === i; }).map(function (v) { return '<option' + (v === Y ? ' selected' : '') + '>' + v + '</option>'; }).join('') + '</select>' +
+      '<button class="btn btn-line sm" id="lvAdd">+ 직원 추가</button><button class="btn btn-gold sm" id="lvXlsx">' + svg('down').replace('<svg', '<svg style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2"') + ' 엑셀 받기</button></div>' +
+      '<p class="muted small lv-help">월 칸에는 <b>직접 적은 기록</b>과 메신저에서 <b>승인된 연차·반차</b>가 함께 표시됩니다. 이름을 누르면 직원 정보, 월 칸을 누르면 그 달 기록을 고칠 수 있습니다.</p>' +
+      '<div id="lvT"><p class="empty">불러오는 중…</p></div>';
+    $('#lvY').onchange = function () { S.leaveYear = +this.value; renderLeave(); };
+    $('#lvAdd').onclick = function () { leaveStaffSheet(null); };
+    var today = ymd(new Date()), from = Math.min(Y, +today.slice(0, 4) - 1) + '-01-01', to = Math.max(Y, +today.slice(0, 4) + 1) + '-12-31';
+    Promise.all([
+      sb.from('leave_staff').select('*').order('sort').order('id'),
+      sb.from('leave_marks').select('*').gte('year', +from.slice(0, 4)).lte('year', +to.slice(0, 4)),
+      sb.from('work_requests').select('user_id, kind, work_date').eq('status', '승인').in('kind', ['연차', '반차']).gte('work_date', from).lte('work_date', to).limit(5000)
+    ]).then(function (res) {
+      res.forEach(function (r) { if (r.error) throw r.error; });
+      var staff = (res[0].data || []).filter(function (s) { return s.active; }), marks = res[1].data || [], reqs = res[2].data || [];
+      var mk = function (s) { return marks.filter(function (m) { return m.staff_id === s.id; }); };
+      var rq = function (s) { return s.user_id ? reqs.filter(function (r) { return r.user_id === s.user_id; }) : []; };
+      S.leaveData = { Y: Y, staff: staff, rows: staff.map(function (s) {
+        var mm = mk(s), qq = rq(s), u = LV.used(s, mm, qq), rem = LV.remaining(s, u, today), cells = [];
+        for (var m = 1; m <= 12; m++) cells.push(LV.cell(mm.find(function (x) { return x.year === Y && x.month === m; }), qq.filter(function (r) { return +r.work_date.slice(0, 4) === Y && +r.work_date.slice(5, 7) === m; })));
+        return { s: s, rem: rem, cells: cells };
+      }) };
+      var t = $('#lvT'); if (!t) return;
+      if (!staff.length) { t.innerHTML = '<p class="empty">아직 등록된 직원이 없습니다. <b>+ 직원 추가</b>로 넣거나, 예전 엑셀을 가져오는 SQL을 실행해 주세요.</p>'; return; }
+      var head = ['성함', '직위 & 직함', '전화번호', '입사일', '리셋월', '잔여일수'].concat([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(function (m) { return m + '월'; }), ['비고']);
+      t.innerHTML = '<div class="lv-wrap"><table class="lv-tbl"><thead><tr>' + head.map(function (h, i) { return '<th' + (i === 0 ? ' class="lv-name"' : '') + '>' + h + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        S.leaveData.rows.map(function (r) {
+          var s = r.s, rm = LV.resetMonth(s);
+          return '<tr><th class="lv-name" scope="row"><button data-lvs="' + s.id + '">' + esc(s.name) + (s.user_id ? '' : ' <span class="muted small" title="메신저 계정과 연결되지 않아 승인된 신청이 자동으로 들어오지 않습니다">·</span>') + '</button></th>' +
+            '<td>' + esc(s.title) + '</td><td class="lv-nw">' + esc(s.phone) + '</td><td class="lv-nw">' + esc(s.hire_date || '') + '</td><td>' + (rm ? rm + '월' : '') + '</td>' +
+            '<td class="lv-rem' + (r.rem.days != null && r.rem.days < 0 ? ' neg' : '') + '" title="' + esc(r.rem.how) + '">' + LV.fmtDays(r.rem.days) + '</td>' +
+            r.cells.map(function (c, i) { return '<td><button class="lv-c" data-lvc="' + s.id + '|' + (i + 1) + '" title="' + (c.auto ? '승인된 신청: ' + esc(c.auto) : '') + '">' + (c.manual ? esc(c.manual) : '') + (c.auto ? (c.manual ? ',' : '') + '<span class="lv-auto">' + esc(c.auto) + '</span>' : '') + '</button></td>'; }).join('') +
+            '<td>' + esc(s.note) + '</td></tr>';
+        }).join('') + '</tbody></table></div><p class="muted small lv-help"><span class="lv-auto">파란 글자</span> = 메신저에서 승인된 연차·반차(자동). 잔여일수에 마우스를 올리면 계산 근거가 보입니다.</p>';
+      $$('[data-lvs]', t).forEach(function (b) { b.onclick = function () { leaveStaffSheet(staff.find(function (x) { return x.id === +b.getAttribute('data-lvs'); })); }; });
+      $$('[data-lvc]', t).forEach(function (b) {
+        b.onclick = function () {
+          var p = b.getAttribute('data-lvc').split('|'), sid = +p[0], m = +p[1];
+          var row = S.leaveData.rows.find(function (x) { return x.s.id === sid; });
+          leaveMarkSheet(row.s, Y, m, row.cells[m - 1]);
+        };
+      });
+      $('#lvXlsx').onclick = function () { leaveXlsx(S.leaveData); };
+    }).catch(function (e) {
+      var t = $('#lvT'); if (t) t.innerHTML = '<p class="empty">' + esc(errMsg(e)) + (/leave_/.test(errMsg(e)) ? '<br>연차 현황 SQL(update-13-leave.sql)을 먼저 실행해 주세요.' : '') + '</p>';
+    });
+  }
+  function leaveStaffSheet(s) {
+    var isNew = !s; s = s || { name: '', title: '', phone: '', hire_date: null, reset_month: null, base_days: null, base_date: null, grant_days: null, grant_from: null, note: '', user_id: null, sort: 0, active: true };
+    var people = Object.keys(S.profiles).map(function (k) { return S.profiles[k]; }).filter(function (p) { return p.active; }).sort(function (a, b) { return a.name.localeCompare(b.name, 'ko'); });
+    var today = ymd(new Date()), p = LV.period(s, today);
+    var m = sheet(isNew ? '연차 현황 · 직원 추가' : esc(s.name) + ' · 연차 정보',
+      '<div class="row2"><div class="field"><label for="lsN">성함</label><input class="input" id="lsN" value="' + esc(s.name) + '"></div><div class="field"><label for="lsT">직위 & 직함</label><input class="input" id="lsT" value="' + esc(s.title) + '"></div></div>' +
+      '<div class="row2"><div class="field"><label for="lsP">전화번호</label><input class="input" id="lsP" value="' + esc(s.phone) + '" inputmode="tel"></div><div class="field"><label for="lsU">메신저 계정</label><select class="input" id="lsU"><option value="">연결 안 함 (계정 없음)</option>' +
+        people.map(function (x) { return '<option value="' + x.id + '"' + (s.user_id === x.id ? ' selected' : '') + '>' + esc(x.name) + (x.dept ? ' (' + esc(x.dept) + ')' : '') + '</option>'; }).join('') + '</select></div></div>' +
+      '<div class="row2"><div class="field"><label for="lsH">입사일</label><input class="input" type="date" id="lsH" value="' + esc(s.hire_date || '') + '"></div><div class="field"><label for="lsR">리셋월</label><select class="input" id="lsR"><option value="">입사월과 같게</option>' +
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(function (v) { return '<option value="' + v + '"' + (s.reset_month === v ? ' selected' : '') + '>' + v + '월</option>'; }).join('') + '</select></div></div>' +
+      '<div class="row2"><div class="field"><label for="lsB">기준 잔여일수</label><input class="input" type="number" step="0.5" id="lsB" value="' + (s.base_days == null ? '' : +s.base_days) + '" placeholder="예: 7.5"></div><div class="field"><label for="lsD">기준일 (이 날까지 쓴 것 반영)</label><input class="input" type="date" id="lsD" value="' + esc(s.base_date || today) + '"></div></div>' +
+      '<div class="field"><label for="lsG">이번 리셋 부여일수' + (p ? ' <span class="muted small">(' + p.from + ' ~)</span>' : '') + '</label><input class="input" type="number" step="0.5" id="lsG" value="' + (s.grant_days != null && p && s.grant_from === p.from ? +s.grant_days : '') + '" placeholder="비우면 자동 (근로기준법): ' + (p ? (LV.lawGrant(s.hire_date, p.from) == null ? '입사일 필요' : LV.lawGrant(s.hire_date, p.from) + '일') : '입사일·리셋월 필요') + '"></div>' +
+      '<p class="muted small" style="margin:-6px 0 12px">기준일이 리셋 전이면 리셋 뒤부터는 부여일수로 새로 계산합니다. 회사 기준이 법정과 다르면 부여일수를 직접 넣어 주세요.</p>' +
+      '<div class="row2"><div class="field"><label for="lsO">비고</label><input class="input" id="lsO" value="' + esc(s.note) + '"></div><div class="field"><label for="lsS">표 순서</label><input class="input" type="number" id="lsS" value="' + (+s.sort || 0) + '"></div></div>' +
+      '<p class="err" id="lsE"></p><div class="sheet-actions">' + (isNew ? '' : '<button class="btn btn-danger" id="lsDel">표에서 빼기</button>') + '<button class="btn btn-line" data-close>취소</button><button class="btn btn-navy" id="lsOk">저장</button></div>');
+    var num = function (id) { var v = $(id, m).value.trim(); return v === '' ? null : +v; };
+    $('#lsOk', m).onclick = function () {
+      var row = { name: $('#lsN', m).value.trim(), title: $('#lsT', m).value.trim(), phone: $('#lsP', m).value.trim(), user_id: $('#lsU', m).value || null,
+        hire_date: $('#lsH', m).value || null, reset_month: $('#lsR', m).value ? +$('#lsR', m).value : null, base_days: num('#lsB'), base_date: num('#lsB') == null ? null : ($('#lsD', m).value || today),
+        note: $('#lsO', m).value.trim(), sort: num('#lsS') || 0, active: true };
+      if (!row.name) { $('#lsE', m).textContent = '성함을 입력해 주세요.'; return; }
+      var np = LV.period(row, today), g = num('#lsG');
+      row.grant_days = g; row.grant_from = g == null ? null : (np ? np.from : null);
+      var btn = this; btn.disabled = true;
+      (isNew ? sb.from('leave_staff').insert(row) : sb.from('leave_staff').update(row).eq('id', s.id)).then(function (r) {
+        if (r.error) throw r.error; closeSheet(m); toast('저장했습니다'); renderLeave();
+      }).catch(function (e) { $('#lsE', m).textContent = /duplicate|unique/.test(errMsg(e)) ? '이 메신저 계정은 이미 다른 줄에 연결되어 있습니다.' : errMsg(e); btn.disabled = false; });
+    };
+    var del = $('#lsDel', m); if (del) del.onclick = function () {
+      if (!confirmInline(del, '한 번 더 누르면 표에서 빠집니다 (기록은 보관)')) return;
+      sb.from('leave_staff').update({ active: false }).eq('id', s.id).then(function (r) { if (r.error) { $('#lsE', m).textContent = errMsg(r.error); return; } closeSheet(m); renderLeave(); });
+    };
+  }
+  function leaveMarkSheet(s, Y, mo, c) {
+    var m = sheet(esc(s.name) + ' · ' + Y + '년 ' + mo + '월',
+      '<div class="field"><label for="lmT">직접 기록 <span class="muted small">(날짜를 쉼표로: 7,17 · 반차는 10(반) · 기간은 23~30)</span></label><input class="input" id="lmT" value="' + esc(c.manual) + '" placeholder="예: 7,17,28(반)"></div>' +
+      (c.auto ? '<p class="small" style="margin:-4px 0 12px">메신저에서 승인된 신청 (자동): <b class="lv-auto">' + esc(c.auto) + '</b><br><span class="muted">자동 표시는 여기서 고칠 수 없고, 근무신청 → 전체 관리에서 승인을 바꾸면 따라 바뀝니다.</span></p>' : '') +
+      '<p class="muted small" id="lmP" style="margin-bottom:10px"></p><p class="err" id="lmE"></p><div class="sheet-actions"><button class="btn btn-line" data-close>취소</button><button class="btn btn-navy" id="lmOk">저장</button></div>');
+    var inp = $('#lmT', m), prev = function () { var t = LV.parse(inp.value), n = t.reduce(function (a, x) { return a + x.amt; }, 0); $('#lmP', m).textContent = inp.value.trim() ? '읽은 날짜: ' + (t.map(function (x) { return x.d + (x.amt < 1 ? '(반)' : ''); }).join(', ') || '없음') + ' · 합계 ' + n + '일' : ''; };
+    inp.oninput = prev; prev();
+    $('#lmOk', m).onclick = function () {
+      var txt = inp.value.trim(), btn = this; btn.disabled = true;
+      (txt ? sb.from('leave_marks').upsert({ staff_id: s.id, year: Y, month: mo, text: txt }) : sb.from('leave_marks').delete().eq('staff_id', s.id).eq('year', Y).eq('month', mo)).then(function (r) {
+        if (r.error) throw r.error; closeSheet(m); renderLeave();
+      }).catch(function (e) { $('#lmE', m).textContent = errMsg(e); btn.disabled = false; });
+    };
+  }
+  /* 엑셀(.xlsx) 만들기 — 외부 라이브러리 없이 (압축하지 않은 zip) */
+  function leaveXlsx(D) {
+    if (!D) return;
+    var xe = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ''); };
+    var col = function (i) { var s = ''; i++; while (i) { var r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; };
+    var serial = function (iso) { return Math.round((Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - Date.UTC(1899, 11, 30)) / 864e5); };
+    var head = ['성함', '직위 & 직함', '전화번호', '입사일', '리셋월', '잔여일수'].concat([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(function (m) { return m + '월'; }), ['비고']);
+    var rows = [head.map(function (h) { return { t: h, st: 1 }; })].concat(D.rows.map(function (r) {
+      var s = r.s, rm = LV.resetMonth(s);
+      return [{ t: s.name }, { t: s.title }, { t: s.phone }, s.hire_date ? { n: serial(s.hire_date), st: 2 } : { t: '' }, { t: rm ? rm + '월' : '' }, { t: LV.fmtDays(r.rem.days) }]
+        .concat(r.cells.map(function (c) { return { t: c.text }; }), [{ t: s.note }]);
+    }));
+    var sheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><cols>' +
+      head.map(function (h, i) { return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + ([10, 12, 15, 12, 8, 9][i] || (i === 18 ? 12 : 11)) + '" customWidth="1"/>'; }).join('') + '</cols><sheetData>' +
+      rows.map(function (cells, ri) {
+        return '<row r="' + (ri + 1) + '">' + cells.map(function (c, ci) {
+          var ref = col(ci) + (ri + 1), st = c.st ? ' s="' + c.st + '"' : '';
+          if (c.n != null) return '<c r="' + ref + '"' + st + '><v>' + c.n + '</v></c>';
+          return c.t === '' || c.t == null ? (c.st ? '<c r="' + ref + '"' + st + '/>' : '') : '<c r="' + ref + '"' + st + ' t="inlineStr"><is><t xml:space="preserve">' + xe(c.t) + '</t></is></c>';
+        }).join('') + '</row>';
+      }).join('') + '</sheetData></worksheet>';
+    var files = [
+      ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'],
+      ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+      ['xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="' + D.Y + '년" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+      ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'],
+      ['xl/styles.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></numFmts><fonts count="2"><font><sz val="11"/><name val="맑은 고딕"/></font><font><b/><sz val="11"/><name val="맑은 고딕"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
+      ['xl/worksheets/sheet1.xml', sheetXml]
+    ];
+    var blob = new Blob([zipStore(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '연월차현황_' + D.Y + '.xlsx'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+  }
+  function zipStore(files) {   // [이름, 글자] 목록 → 압축하지 않은 zip (Uint8Array)
+    var enc = new TextEncoder(), crcT = zipStore.t || (zipStore.t = (function () { var t = new Uint32Array(256); for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })());
+    var crc = function (b) { var c = 0xFFFFFFFF; for (var i = 0; i < b.length; i++) c = crcT[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+    var parts = [], cen = [], off = 0;
+    var u16 = function (v) { return [v & 255, (v >>> 8) & 255]; }, u32 = function (v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; };
+    files.forEach(function (f) {
+      var nm = enc.encode(f[0]), data = enc.encode(f[1]), c = crc(data);
+      var hd = [].concat(u32(0x04034b50), u16(20), u16(0x0800), u16(0), u16(0), u16(0x21), u32(c), u32(data.length), u32(data.length), u16(nm.length), u16(0));
+      parts.push(new Uint8Array(hd), nm, data);
+      cen.push(new Uint8Array([].concat(u32(0x02014b50), u16(20), u16(20), u16(0x0800), u16(0), u16(0), u16(0x21), u32(c), u32(data.length), u32(data.length), u16(nm.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(off))), nm);
+      off += hd.length + nm.length + data.length;
+    });
+    var cenLen = cen.reduce(function (a, b) { return a + b.length; }, 0);
+    var end = new Uint8Array([].concat(u32(0x06054b50), u16(0), u16(0), u16(files.length), u16(files.length), u32(cenLen), u32(off), u16(0)));
+    var all = parts.concat(cen, [end]), len = all.reduce(function (a, b) { return a + b.length; }, 0), out = new Uint8Array(len), p = 0;
+    all.forEach(function (b) { out.set(b, p); p += b.length; });
+    return out;
+  }
+
+  /* 내 신청 내역 위: 내 연차 잔여일수 (연차 현황 표에 메신저 계정이 연결된 직원만) */
+  function myLeaveCard() {
+    var box = $('#wcontent'); if (!box) return;
+    var today = ymd(new Date());
+    sb.from('leave_staff').select('*').eq('user_id', S.me.id).eq('active', true).maybeSingle().then(function (r) {
+      if (r.error || !r.data) return;
+      var s = r.data, from = (+today.slice(0, 4) - 1) + '-01-01', to = (+today.slice(0, 4) + 1) + '-12-31';
+      return Promise.all([sb.from('leave_marks').select('*').eq('staff_id', s.id),
+        sb.from('work_requests').select('kind, work_date').eq('user_id', S.me.id).eq('status', '승인').in('kind', ['연차', '반차']).gte('work_date', from).lte('work_date', to)]).then(function (res) {
+        if (res[0].error || res[1].error || S.workTab !== 'mine') return;
+        var rem = LV.remaining(s, LV.used(s, res[0].data, res[1].data), today);
+        if (rem.days == null || !$('#wcontent')) return;
+        var c = document.createElement('p'); c.className = 'sum lv-mine'; c.title = rem.how;
+        c.innerHTML = '내 연차 잔여 <b>' + LV.fmtDays(rem.days) + '</b> <span class="muted small">(승인된 신청 기준)</span>';
+        $('#wcontent').insertBefore(c, $('#wcontent').firstChild);
+      });
+    }).catch(function () {});
+  }
+
   function renderWork() {
     var admin = S.me.role === 'admin', tab = S.workTab;
     var main = $('#main'); main.style.justifyContent = '';
     main.innerHTML = header('출퇴근 · 근무 신청') + '<div class="pane-body" id="wbody">' +
       '<div class="seg" role="group" aria-label="근무 신청 메뉴"><button aria-pressed="' + (tab === 'att') + '" data-wt="att">' + wtLabel('att') + '</button><button aria-pressed="' + (tab === 'new') + '" data-wt="new">신청하기</button><button aria-pressed="' + (tab === 'mine') + '" data-wt="mine">내 신청 내역</button>' +
-      (admin ? '<button aria-pressed="' + (tab === 'all') + '" data-wt="all">' + wtLabel('all') + '</button>' : '') + '</div><div id="wcontent"></div></div>';
+      (admin ? '<button aria-pressed="' + (tab === 'all') + '" data-wt="all">' + wtLabel('all') + '</button><button aria-pressed="' + (tab === 'leave') + '" data-wt="leave">연차 현황</button>' : '') + '</div><div id="wcontent"></div></div>';
     $$('[data-wt]').forEach(function (b) { b.onclick = function () { S.workTab = b.getAttribute('data-wt'); renderWork(); }; });
-    if (tab === 'att') renderAtt(); else if (tab === 'new') workForm(); else if (tab === 'mine') workList(false); else { loadPending(); workList(true); }
+    if (tab === 'leave' && !admin) tab = S.workTab = 'mine';
+    if (tab === 'att') renderAtt(); else if (tab === 'new') workForm(); else if (tab === 'mine') { workList(false); myLeaveCard(); } else if (tab === 'leave') renderLeave(); else { loadPending(); workList(true); }
   }
   function workForm() {
     var today = ymd(new Date());
@@ -5917,7 +6156,7 @@
       .on('postgres_changes', { event: '*', schema: 'public', table: 'work_requests' }, function (p) {
         loadPending();
         if (p.eventType === 'UPDATE' && p.new.user_id === S.me.id && p.old && p.new.status !== '대기') toast('<b>근무 신청 ' + esc(p.new.status) + '</b> ' + esc(p.new.kind + ' ' + p.new.work_date), function () { S.workTab = 'mine'; location.hash = '#work'; });
-        if (S.route.tab === 'work' && (S.workTab === 'mine' || S.workTab === 'all')) workList(S.workTab === 'all');   // 출퇴근·신청하기 화면은 그대로 둠
+        if (S.route.tab === 'work' && (S.workTab === 'mine' || S.workTab === 'all')) { workList(S.workTab === 'all'); if (S.workTab === 'mine') myLeaveCard(); }   // 출퇴근·신청하기 화면은 그대로 둠
       })
       .subscribe();
     /* 순서표 공지·예약은 따로 만든 채널로 듣는다 — SQL 을 올리기 전에 앱이 먼저 올라가도(표가 아직 없어도) 위의 기존 실시간에 영향이 없게 */

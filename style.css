@@ -1190,3 +1190,24 @@ html.fs-xl .q-by{font-size:15px}
 .md-jump{flex:0 0 auto;font-size:12.5px;font-weight:700;color:var(--navy);padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:#fff;white-space:nowrap}
 .md-more{width:100%;margin-top:12px}
 .md-wait{text-align:center;padding:14px 0}
+/* 연차 현황 (엑셀 연월차현황 양식) */
+.lv-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.lv-bar .input{width:auto;min-width:96px}
+.lv-help{padding:4px 16px 10px}
+.lv-wrap{margin:0 16px;overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:12px;background:#fff;-webkit-overflow-scrolling:touch}
+.lv-tbl{border-collapse:separate;border-spacing:0;font-size:13px;min-width:1300px;width:100%}
+.lv-tbl th,.lv-tbl td{border-bottom:1px solid var(--line);border-right:1px solid #eef0f3;padding:0;text-align:center;vertical-align:middle;white-space:nowrap}
+.lv-tbl thead th{position:sticky;top:0;z-index:2;background:#f2f3f5;font-weight:700;padding:8px 6px;color:var(--ink)}
+.lv-tbl td{padding:6px}
+.lv-tbl .lv-name{position:sticky;left:0;z-index:1;background:#fff;text-align:left}
+.lv-tbl thead .lv-name{z-index:3;background:#f2f3f5;padding-left:10px}
+.lv-tbl th.lv-name button{display:block;width:100%;text-align:left;padding:8px 10px;font-weight:700;color:var(--navy)}
+.lv-tbl th.lv-name button:hover,.lv-c:hover{background:#f6f8fb}
+.lv-tbl td:has(.lv-c){padding:0}
+.lv-c{display:block;width:100%;min-width:64px;min-height:34px;padding:6px;white-space:normal;word-break:break-all;font-size:12.5px;line-height:1.35}
+.lv-auto{color:#1d6fb8;font-weight:600}
+.lv-rem{font-weight:700;color:var(--navy)}
+.lv-rem.neg{color:#c0392b}
+.lv-nw{font-variant-numeric:tabular-nums}
+.lv-mine{margin:0 0 10px}
+#wbody > .seg{overflow-x:auto;scrollbar-width:none}#wbody > .seg button{flex:1 0 auto;padding:0 10px;white-space:nowrap}
